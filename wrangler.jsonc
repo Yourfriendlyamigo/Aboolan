@@ -4,5 +4,12 @@
   "main": "worker/index.ts",
   "assets": {
     "directory": "./dist/public"
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "aboolan",
+      "database_id": "4f9ba483-92b2-4723-83d6-b44a756ea6b2"
+    }
+  ]
 }
