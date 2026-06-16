@@ -1,38 +1,14 @@
 import { api } from "@shared/routes";
-import type { FamilyMember, InsertFamilyMember, UpdateMemberRequest } from "@shared/schema";
-import { createClient } from "@supabase/supabase-js";
+import { familyMembers } from "@shared/schema";
+import type { InsertFamilyMember, UpdateMemberRequest } from "@shared/schema";
+import { drizzle } from "drizzle-orm/d1";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 type Env = {
   ASSETS: { fetch: (req: Request) => Promise<Response> };
-  SUPABASE_URL: string;
-  SUPABASE_ANON_KEY: string;
+  DB: D1Database;
 };
-
-const tableName = "family_members";
-
-function toDbMember(member: InsertFamilyMember | UpdateMemberRequest) {
-  const payload: Record<string, unknown> = {};
-  if ("name" in member && member.name !== undefined) payload.name = member.name;
-  if ("parentId" in member && member.parentId !== undefined) payload.parent_id = member.parentId;
-  if ("motherName" in member && member.motherName !== undefined) payload.mother_name = member.motherName;
-  if ("phoneNumber" in member && member.phoneNumber !== undefined) payload.phone_number = member.phoneNumber;
-  if ("isDeceased" in member && member.isDeceased !== undefined) payload.is_deceased = member.isDeceased;
-  if ("position" in member && member.position !== undefined) payload.position = member.position;
-  return payload;
-}
-
-function fromDbMember(row: Record<string, any>): FamilyMember {
-  return {
-    id: row.id,
-    name: row.name,
-    parentId: row.parent_id ?? null,
-    motherName: row.mother_name ?? null,
-    phoneNumber: row.phone_number ?? null,
-    isDeceased: row.is_deceased,
-    position: row.position,
-  };
-}
 
 function jsonResponse(body: unknown, init?: ResponseInit) {
   return new Response(JSON.stringify(body), {
@@ -50,60 +26,42 @@ async function readJson<T>(request: Request): Promise<T> {
   return JSON.parse(text) as T;
 }
 
-function getSupabase(env: Env) {
-  if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) {
-    throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY must be set.");
-  }
-  return createClient(env.SUPABASE_URL, env.SUPABASE_ANON_KEY, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-}
-
 async function handleApi(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
-  const supabase = getSupabase(env);
+  const db = drizzle(env.DB, { schema: { familyMembers } });
 
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204 });
   }
 
   if (path === api.family.list.path && request.method === "GET") {
-    const { data, error } = await supabase.from(tableName).select("*");
-    if (error) {
-      return jsonResponse({ message: error.message }, { status: 500 });
+    try {
+      const all = await db.select().from(familyMembers);
+      return jsonResponse(all);
+    } catch (err) {
+      return jsonResponse({ message: err instanceof Error ? err.message : "Failed to fetch" }, { status: 500 });
     }
-    return jsonResponse((data ?? []).map((row) => fromDbMember(row)));
   }
 
-  if (path.startsWith("/api/family/") && request.method === "GET") {
+  if (path.startsWith("/api/family/") && path !== "/api/family/swap" && request.method === "GET") {
     const id = Number(path.split("/").pop());
-    const { data, error } = await supabase
-      .from(tableName)
-      .select("*")
-      .eq("id", id)
-      .maybeSingle();
-    if (error) {
-      return jsonResponse({ message: error.message }, { status: 500 });
+    if (isNaN(id)) return jsonResponse({ message: "Invalid id" }, { status: 400 });
+    try {
+      const rows = await db.select().from(familyMembers).where(eq(familyMembers.id, id));
+      if (rows.length === 0) return jsonResponse({ message: "Family member not found" }, { status: 404 });
+      return jsonResponse(rows[0]);
+    } catch (err) {
+      return jsonResponse({ message: err instanceof Error ? err.message : "Failed to fetch" }, { status: 500 });
     }
-    if (!data) {
-      return jsonResponse({ message: "Family member not found" }, { status: 404 });
-    }
-    return jsonResponse(fromDbMember(data));
   }
 
   if (path === api.family.create.path && request.method === "POST") {
     try {
-      const input = api.family.create.input.parse(await readJson(request));
-      const { data, error } = await supabase
-        .from(tableName)
-        .insert(toDbMember(input))
-        .select("*")
-        .single();
-      if (error || !data) {
-        throw new Error(error?.message || "Failed to create family member");
-      }
-      return jsonResponse(fromDbMember(data), { status: 201 });
+      const input = api.family.create.input.parse(await readJson<InsertFamilyMember>(request));
+      const inserted = await db.insert(familyMembers).values(input).returning();
+      if (!inserted[0]) throw new Error("Insert returned no rows");
+      return jsonResponse(inserted[0], { status: 201 });
     } catch (err) {
       if (err instanceof z.ZodError) {
         return jsonResponse(
@@ -116,22 +74,17 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
   }
 
   if (path.startsWith("/api/family/") && request.method === "PUT") {
+    const id = Number(path.split("/").pop());
+    if (isNaN(id)) return jsonResponse({ message: "Invalid id" }, { status: 400 });
     try {
-      const id = Number(path.split("/").pop());
-      const input = api.family.update.input.parse(await readJson(request));
-      const { data, error } = await supabase
-        .from(tableName)
-        .update(toDbMember(input))
-        .eq("id", id)
-        .select("*")
-        .maybeSingle();
-      if (error) {
-        return jsonResponse({ message: error.message }, { status: 500 });
-      }
-      if (!data) {
-        return jsonResponse({ message: "Family member not found" }, { status: 404 });
-      }
-      return jsonResponse(fromDbMember(data));
+      const input = api.family.update.input.parse(await readJson<UpdateMemberRequest>(request));
+      const updated = await db
+        .update(familyMembers)
+        .set(input)
+        .where(eq(familyMembers.id, id))
+        .returning();
+      if (updated.length === 0) return jsonResponse({ message: "Family member not found" }, { status: 404 });
+      return jsonResponse(updated[0]);
     } catch (err) {
       if (err instanceof z.ZodError) {
         return jsonResponse(
@@ -145,64 +98,43 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
 
   if (path.startsWith("/api/family/") && request.method === "DELETE") {
     const id = Number(path.split("/").pop());
-    const { error } = await supabase.from(tableName).delete().eq("id", id);
-    if (error) {
-      return jsonResponse({ message: error.message }, { status: 500 });
+    if (isNaN(id)) return jsonResponse({ message: "Invalid id" }, { status: 400 });
+    try {
+      await db.delete(familyMembers).where(eq(familyMembers.id, id));
+      return new Response(null, { status: 204 });
+    } catch (err) {
+      return jsonResponse({ message: err instanceof Error ? err.message : "Delete failed" }, { status: 500 });
     }
-    return new Response(null, { status: 204 });
   }
 
   if (path === api.family.swap.path && request.method === "POST") {
     try {
       const input = api.family.swap.input.parse(await readJson(request));
-      const { data: member1, error: error1 } = await supabase
-        .from(tableName)
-        .select("*")
-        .eq("id", input.id1)
-        .maybeSingle();
-      const { data: member2, error: error2 } = await supabase
-        .from(tableName)
-        .select("*")
-        .eq("id", input.id2)
-        .maybeSingle();
-      if (error1 || error2) {
-        return jsonResponse({ message: error1?.message || error2?.message }, { status: 500 });
-      }
-      if (!member1 || !member2) {
-        return jsonResponse({ message: "One or both members not found" }, { status: 400 });
-      }
+      const result = await db.transaction(async (tx) => {
+        const rows = await tx.select().from(familyMembers).where(eq(familyMembers.id, input.id1));
+        const rows2 = await tx.select().from(familyMembers).where(eq(familyMembers.id, input.id2));
 
-      const tempPosition = member1.position;
-      const { error: updateError1 } = await supabase
-        .from(tableName)
-        .update({ position: member2.position })
-        .eq("id", input.id1);
-      if (updateError1) {
-        return jsonResponse({ message: updateError1.message }, { status: 500 });
-      }
-      const { error: updateError2 } = await supabase
-        .from(tableName)
-        .update({ position: tempPosition })
-        .eq("id", input.id2);
-      if (updateError2) {
-        return jsonResponse({ message: updateError2.message }, { status: 500 });
-      }
+        const m1 = rows[0];
+        const m2 = rows2[0];
+        if (!m1 || !m2) throw new Error("One or both members not found");
 
-      const { data: updated1 } = await supabase
-        .from(tableName)
-        .select("*")
-        .eq("id", input.id1)
-        .maybeSingle();
-      const { data: updated2 } = await supabase
-        .from(tableName)
-        .select("*")
-        .eq("id", input.id2)
-        .maybeSingle();
+        const pos1 = m1.position;
+        const pos2 = m2.position;
 
-      return jsonResponse({
-        member1: updated1 ? fromDbMember(updated1) : null,
-        member2: updated2 ? fromDbMember(updated2) : null,
+        const updated1 = await tx
+          .update(familyMembers)
+          .set({ position: pos2 })
+          .where(eq(familyMembers.id, input.id1))
+          .returning();
+        const updated2 = await tx
+          .update(familyMembers)
+          .set({ position: pos1 })
+          .where(eq(familyMembers.id, input.id2))
+          .returning();
+
+        return { member1: updated1[0], member2: updated2[0] };
       });
+      return jsonResponse(result);
     } catch (err) {
       if (err instanceof z.ZodError) {
         return jsonResponse(

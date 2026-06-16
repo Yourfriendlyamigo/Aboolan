@@ -1,19 +1,17 @@
 
-import { pgTable, text, serial, integer, boolean } from "drizzle-orm/pg-core";
+import { sqliteTable, text, integer } from "drizzle-orm/sqlite-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { relations } from "drizzle-orm";
 
-export const familyMembers = pgTable("family_members", {
-  id: serial("id").primaryKey(),
+export const familyMembers = sqliteTable("family_members", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull(),
-  parentId: integer("parent_id"), // Can be null for the root nodes (grandparents)
-  motherName: text("mother_name"), // Optional: mother's name
+  parentId: integer("parent_id"),
+  motherName: text("mother_name"),
   phoneNumber: text("phone_number"),
-  isDeceased: boolean("is_deceased").default(false).notNull(),
-  position: integer("position").default(0).notNull(), // For ordering siblings
-  // For tree visualization, it helps to know generation/level, but we can compute it or store it.
-  // We'll compute it on the frontend or backend recursion.
+  isDeceased: integer("is_deceased", { mode: "boolean" }).default(false).notNull(),
+  position: integer("position").default(0).notNull(),
 });
 
 export const familyMembersRelations = relations(familyMembers, ({ one, many }) => ({

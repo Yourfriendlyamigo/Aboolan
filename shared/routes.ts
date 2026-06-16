@@ -1,6 +1,8 @@
 
 import { z } from 'zod';
-import { insertFamilyMemberSchema, familyMembers } from './schema';
+import { insertFamilyMemberSchema, familyMembers, type CreateMemberRequest, type UpdateMemberRequest } from './schema';
+
+export type { CreateMemberRequest, UpdateMemberRequest };
 
 export const errorSchemas = {
   validation: z.object({
